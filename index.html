@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>副业集 · 双向供需市场</title>
-<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <style>
 :root{
   --paper:#F6F2EA; --card:#FFFDF9; --ink:#1B1A17; --ink-2:#5A564E; --ink-3:#8C877C; --line:#E6E0D4;
@@ -538,10 +537,10 @@ const SEED = {
   ],
 };
 
-/* ---------- 存储适配层（本地实现：WorkBuddy 账号会话令牌 + 每用户数据隔离 + 共享广场索引） ----------
+/* ---------- 存储适配层（本地实现：本平台 账号会话令牌 + 每用户数据隔离 + 共享广场索引） ----------
    说明：用户在本机拒绝开通云服务后，采用本地实现完成"登录 + 发布 + 接单"闭环。
-   · WorkBuddy 账号：每个用户持有唯一的会话令牌 wb_token（首访自动生成并提示复制保存）。
-     再次访问粘贴同一令牌即识别为同一人；令牌即身份，等价于 WorkBuddy 账号凭据。
+   · 本平台 账号：每个用户持有唯一的会话令牌 fuyeji_token（首访自动生成并提示复制保存）。
+     再次访问粘贴同一令牌即识别为同一人；令牌即身份，等价于 本平台 账号凭据。
    · 数据隔离：每个用户的供需/交易/消息存于独立键 fuyeji.data.<token>，不同令牌互不可见。
    · 共享广场：fuyeji.index 是跨用户索引 { token -> { name, city, joined, verified,
      suppliers:[{id,name,city,category,tags,level,title,price,unit,mode,availability,contact,rating,done,responseH,verified,skillCert,portfolio,mine}],
@@ -550,15 +549,18 @@ const SEED = {
    · 限制（无后端）：跨设备不共享；仅同一浏览器内的不同令牌用户可互相看到彼此发布的供需。
    · reset() 只清当前用户自己的数据，不影响共享索引中他人数据。 */
 const PKEY='fuyeji.index';                       // 共享广场索引
+/* 自家云端后端（代码在 GitHub 仓库 /server，部署后填入地址）：共享广场索引同步到云端，跨设备/访客可见 */
+const API_BASE='https://fuyeji-api.netlify.app';
+const SB_ON = API_BASE.startsWith('https://');
 const DKEY = t => 'fuyeji.data.' + t;            // 每用户数据键
 const clone = o => JSON.parse(JSON.stringify(o));
 const genToken = () => 'wb-' + Math.random().toString(36).slice(2,10) + Math.random().toString(36).slice(2,6);
 const Store = {
   token: null, me: null,
   load(){
-    this.token = localStorage.getItem('wb_token') || genToken();
-    localStorage.setItem('wb_token', this.token);
-    this.me = JSON.parse(localStorage.getItem('wb_meta.'+this.token) || 'null');
+    this.token = localStorage.getItem('fuyeji_token') || genToken();
+    localStorage.setItem('fuyeji_token', this.token);
+    this.me = JSON.parse(localStorage.getItem('fuyeji_meta.'+this.token) || 'null');
     let raw = localStorage.getItem(DKEY(this.token));
     this.data = raw ? JSON.parse(raw) : clone(SEED);
     if(this.data.me) this.data.me.token = this.token;
@@ -566,7 +568,7 @@ const Store = {
   },
   save(){
     localStorage.setItem(DKEY(this.token), JSON.stringify(this.data));
-    if(this.me) localStorage.setItem('wb_meta.'+this.token, JSON.stringify(this.me));
+    if(this.me) localStorage.setItem('fuyeji_meta.'+this.token, JSON.stringify(this.me));
     this.syncIndex();
   },
   reset(){
@@ -581,6 +583,31 @@ const Store = {
     const dem = this.data.demands.filter(d=>d.mine).map(d=>({id:d.id,title:d.title,category:d.category,tags:d.tags,desc:d.desc,budget:d.budget,deadline:d.deadline,mode:d.mode,city:d.city,urgency:d.urgency,contact:d.contact,poster:d.poster,hoursAgo:d.hoursAgo,bids:d.bids,status:d.status,mine:true}));
     idx[this.token]={ name:this.data.me.name, city:this.data.me.city, joined:this.data.me.joined, verified:this.data.me.verified, suppliers:sup, demands:dem, trades:this.data.trades.slice() };
     Store._writeIndex(idx);
+    Store.pushRemote(idx[this.token]);
+  },
+  /* 云端同步：把自己这一条索引 upsert 到云端后端；再从云端拉全量索引回本地缓存后重渲染 */
+  pushRemote(entry){
+    if(!SB_ON || !entry) return;
+    try{
+      fetch(API_BASE + '/api/index', { method:'POST',
+        headers:{ 'Content-Type':'application/json' },
+        body: JSON.stringify({ token:this.token, payload:entry })
+      }).catch(()=>{});
+    }catch(e){}
+  },
+  pullRemote(){
+    if(!SB_ON) return;
+    try{
+      fetch(API_BASE + '/api/index')
+        .then(r=> r.ok ? r.json() : null)
+        .then(remote=>{
+          if(!remote) return;
+          const idx = Store._index();
+          Object.keys(remote).forEach(t=>{ if(remote[t]) idx[t]=remote[t]; });
+          Store._writeIndex(idx);
+          if(typeof render==='function') render();
+        }).catch(()=>{});
+    }catch(e){}
   },
   _index(){ try{ return JSON.parse(localStorage.getItem(PKEY))||{}; }catch(e){ return {}; } },
   _writeIndex(o){ try{ localStorage.setItem(PKEY, JSON.stringify(o)); }catch(e){} },
@@ -600,8 +627,8 @@ const Store = {
   },
   login(token, meta){
     this.token = (token||'').trim() || genToken();
-    localStorage.setItem('wb_token', this.token);
-    this.me = meta && meta.name ? meta : JSON.parse(localStorage.getItem('wb_meta.'+this.token)||'null');
+    localStorage.setItem('fuyeji_token', this.token);
+    this.me = meta && meta.name ? meta : JSON.parse(localStorage.getItem('fuyeji_meta.'+this.token)||'null');
     let raw = localStorage.getItem(DKEY(this.token));
     this.data = raw ? JSON.parse(raw) : clone(SEED);
     this.data.me.token = this.token;
@@ -675,7 +702,8 @@ const meAsSupplier = () => D.suppliers.find(s=>s.mine) || null;
 
 /* ---------- 状态 ---------- */
 const view=$('#view'), rail=$('#rail'), modalRoot=$('#modal-root'), toastRoot=$('#toast-root');
-let D = Store.load();               // 自己的权威数据（写操作作用于此）；同时初始化 token/me
+let D = Store.load();
+Store.pullRemote();               // 云端后端：拉取其他访客发布的供需，完成后自动重渲染               // 自己的权威数据（写操作作用于此）；同时初始化 token/me
 let plaza = Store.merge();          // 广场只读视图：自己 ∪ 索引中他人
 /* 写操作后刷新：索引已更新 → 重建广场视图（自己数据始终为权威） */
 function refreshPlaza(){ plaza = Store.merge(); }
@@ -1030,7 +1058,7 @@ function renderMe(){
       ${D.trades.length?`<div class="list" style="padding:0">${D.trades.slice().sort((a,b)=>a.hoursAgo-b.hoursAgo).map(tradeRow).join('')}</div>`:'<p class="muted">暂无交易。去广场报名需求或邀约技能者。</p>'}
     </section>
     <section class="sec"><h3>设置</h3>
-      <div class="set-row"><div><div class="row-title">WorkBuddy 账号</div><div class="row-sub muted">凭据 ${esc(tokenMask(Store.token))} · ${esc(me.name)}</div></div><button class="btn btn-ghost btn-sm" data-act="switch-acct">${icon('user')}切换账号</button></div>
+      <div class="set-row"><div><div class="row-title">本平台 账号</div><div class="row-sub muted">凭据 ${esc(tokenMask(Store.token))} · ${esc(me.name)}</div></div><button class="btn btn-ghost btn-sm" data-act="switch-acct">${icon('user')}切换账号</button></div>
       <div class="set-row"><div><div class="row-title">实名认证</div><div class="row-sub muted">已通过认证，信息优先展示</div></div><span class="status-pill accepted">已认证</span></div>
       <div class="set-row"><div><div class="row-title">消息通知</div><div class="row-sub muted">报名、邀约、私信提醒</div></div><button class="switch ${me.notify?'on':''}" data-act="toggle-notify" aria-label="消息通知"></button></div>
       <div class="set-row"><div><div class="row-title">重置演示数据</div><div class="row-sub muted">恢复初始的供需信息与交易记录</div></div><button class="btn btn-ghost btn-sm" data-act="reset">${icon('rotate-ccw')}重置</button></div>
@@ -1092,22 +1120,22 @@ function confirmModal(title,text,okLabel,cb){
     <div class="form-actions" style="margin-top:16px"><button class="btn btn-ghost" data-act="close-modal">取消</button><button class="btn btn-demand" data-act="confirm-ok">${okLabel}</button></div>`);
 }
 
-/* ---------- WorkBuddy 账号登录（本地实现：会话令牌即账号凭据） ----------
-   首次访问：生成令牌并提示复制保存（相当于 WorkBuddy 账号注册/凭据发放）。
+/* ---------- 本平台 账号登录（本地实现：会话令牌即账号凭据） ----------
+   首次访问：生成令牌并提示复制保存（相当于 本平台 账号注册/凭据发放）。
    再次访问：粘贴已保存的令牌即识别为同一人（登录）。
    令牌存于 localStorage，不同令牌对应不同用户，数据互相隔离。 */
 function tokenMask(t){ const s=String(t||''); return s.length<=8 ? s : s.slice(0,6)+'…'+s.slice(-4); }
 function openLogin(){
   const existing = Store.token;
   const meta = Store.me;
-  openModal(`<div class="sheet-head"><div><h2>WorkBuddy 账号</h2><p class="muted small">发布技能、接需求前请先登录</p></div><button class="icon-btn" data-act="close-modal" aria-label="关闭">${icon('x')}</button></div>
+  openModal(`<div class="sheet-head"><div><h2>本平台 账号</h2><p class="muted small">发布技能、接需求前请先登录</p></div><button class="icon-btn" data-act="close-modal" aria-label="关闭">${icon('x')}</button></div>
     <div class="card" style="padding:14px">
       ${meta
         ? `<div class="row-title">${esc(meta.name)}${meta.verified?'<span class="cert">已认证</span>':''}</div>
            <div class="row-sub muted small">当前账号：${icon('shield-check','v')} ${esc(tokenMask(existing))} · 数据已同步</div>`
         : `<div class="row-title">生成账号凭据</div>
            <div class="row-sub muted small">首次访问，已为你生成账号凭据，复制保存后可随时登录。</div>`}
-      <div class="field" style="margin-top:12px"><label>WorkBuddy 账号凭据</label>
+      <div class="field" style="margin-top:12px"><label>本平台 账号凭据</label>
         <input id="wb-token" data-act="copy-token" type="text" value="${esc(existing)}" readonly style="letter-spacing:.5px;font-family:ui-monospace,monospace;cursor:copy">
         <small class="hint">点击凭据可复制。把它当作账号密码保存，再次访问粘贴即可登录。</small></div>
       <div class="field"><label>昵称（用于展示）</label>
@@ -1134,7 +1162,7 @@ function doLogin(){
   D.me.name = name || D.me.name; D.me.city = city; D.me.verified = !!verified;
   Store.save();
   closeModal();
-  toast('已登录 WorkBuddy 账号');
+  toast('已登录 本平台 账号');
   render();
 }
 function copyToken(){
@@ -1226,7 +1254,7 @@ const actions={
   overlay(el,id,e){ if(e.target===el) closeModal(); },
   'close-modal'(){ closeModal(); },
   'confirm-ok'(){ const cb=state.confirm; if(cb) cb(); },
-  'switch-acct'(){ confirmModal('切换到另一个 WorkBuddy 账号？','将登出当前账号，输入新的账号凭据即可登录他人数据。','切换',()=>{ localStorage.removeItem('wb_token'); closeModal(); openLogin(); }); },
+  'switch-acct'(){ confirmModal('切换到另一个 本平台 账号？','将登出当前账号，输入新的账号凭据即可登录他人数据。','切换',()=>{ localStorage.removeItem('fuyeji_token'); closeModal(); openLogin(); }); },
   'login-ok'(){ doLogin(); },
   'copy-token'(){ copyToken(); },
 };
@@ -1336,7 +1364,7 @@ document.addEventListener('keydown', e=>{
 
 /* ---------- 启动 ---------- */
 auditCompliance();          // 文案合规自检：命中禁用词会在控制台报错
-// WorkBuddy 账号登录门：未登录先弹出账号登录；登录后装载本人数据并决定是否走新手引导
+// 本平台 账号登录门：未登录先弹出账号登录；登录后装载本人数据并决定是否走新手引导
 render();                   // 先画一次（展示演示种子数据作占位）
 if(!Store.me){
   setTimeout(()=>openLogin(), 300);

@@ -550,7 +550,7 @@ const SEED = {
    · reset() 只清当前用户自己的数据，不影响共享索引中他人数据。 */
 const PKEY='fuyeji.index';                       // 共享广场索引
 /* 自家云端后端（代码在 GitHub 仓库 /server，部署后填入地址）：共享广场索引同步到云端，跨设备/访客可见 */
-const API_BASE='https://fuyeji-api.netlify.app';
+const API_BASE='https://fuyeji-4lnh7gho.edgeone.dev';
 const SB_ON = API_BASE.startsWith('https://');
 const DKEY = t => 'fuyeji.data.' + t;            // 每用户数据键
 const clone = o => JSON.parse(JSON.stringify(o));
